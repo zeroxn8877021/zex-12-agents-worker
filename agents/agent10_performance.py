@@ -1,0 +1,59 @@
+"""Agent 10 — Performance. Role idea: perf-budget / frame-time analysis."""
+import re
+from .common import finding
+
+ID, NAME, ROLE = "performance", "Performance Agent", "Per-frame waste, node counts, particle/light load, mobile FPS risks"
+F = lambda *a, **k: finding(ID, *a, **k)
+
+
+def _func_bodies(p, rel):
+    lines = p.lines(rel)
+    funcs = sorted(p.script_funcs(rel).items(), key=lambda kv: kv[1])
+    for idx, (name, start) in enumerate(funcs):
+        end = funcs[idx + 1][1] - 1 if idx + 1 < len(funcs) else len(lines)
+        yield name, start, lines[start - 1:end]
+
+
+def run(p):
+    out = []
+    if not p.has_project:
+        return out
+    for rel in p.scripts():
+        for name, start, body in _func_bodies(p, rel):
+            if name not in ("_process", "_physics_process"):
+                continue
+            text = "\n".join(body)
+            for pat, label, fix in [
+                (r'\bload\s*\(', "load() inside per-frame function", "Preload once in _ready() or use preload()."),
+                (r'get_node\s*\(|find_child\s*\(|get_tree\(\)\.get_nodes_in_group', "Node lookup every frame", "Cache the node in an @onready variable."),
+                (r'\.instantiate\s*\(', "Scene instantiate() every frame", "Pool objects or instantiate on events, not per frame."),
+                (r'\bprint\s*\(', "print() every frame", "Remove per-frame prints."),
+            ]:
+                m = re.search(pat, text)
+                if m:
+                    out.append(F("high" if "load" in label or "instantiate" in label else "medium",
+                                 f"{label} in {name}()", rel, start + text[:m.start()].count("\n"),
+                                 evidence=text[m.start():m.start() + 80].splitlines()[0].strip(), fix=fix))
+    for rel in p.scenes():
+        nodes = p.scene_nodes(rel)
+        if len(nodes) > 500:
+            out.append(F("medium", f"Scene '{rel}' has {len(nodes)} nodes — heavy for low-end phones",
+                         rel, fix="Split into instanced scenes, use TileMap/MultiMesh for repeats."))
+        lights = [n for n in nodes if n["type"] in ("OmniLight3D", "SpotLight3D", "PointLight2D")]
+        if len(lights) > 8:
+            out.append(F("medium", f"Scene '{rel}' has {len(lights)} dynamic lights", rel,
+                         fix="Bake lighting or reduce dynamic lights for mobile."))
+        for n in nodes:
+            amt = n["props"].get("amount", "")
+            if "Particles" in n["type"] and amt.isdigit() and int(amt) > 2000:
+                out.append(F("medium", f"Particles '{n['name']}' amount={amt} may drop FPS on phones",
+                             rel, n["line"], fix="Keep mobile particles under ~1000 per emitter."))
+    renderer = p.setting_str("rendering", "renderer/rendering_method.mobile") or \
+        p.setting_str("rendering", "renderer/rendering_method")
+    if renderer == "forward_plus":
+        out.append(F("medium", "Renderer is Forward+ — heavy for Android phones", "project.godot",
+                     fix="Use Mobile or Compatibility renderer for Android export."))
+    if not out:
+        out.append(F("info", "No obvious per-frame performance traps found",
+                     evidence="Static check only; real FPS needs a device/headless run"))
+    return out
