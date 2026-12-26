@@ -2,7 +2,7 @@
 import re
 from .common import finding
 
-ID, NAME, ROLE = "gdscript", "GDScript Compile & Lint Agent", "Script syntax, dead code, debug leftovers, broken signal connects"
+ID, NAME, ROLE = "gdscript", "GDScript Compile & Lint Agent", "Syntax, naming/unused lint, broken connects, res:// save traps"
 F = lambda *a, **k: finding(ID, *a, **k)
 
 
@@ -67,6 +67,30 @@ def run(p):
         if "extends" not in raw and funcs:
             out.append(F("medium", "Script has no 'extends' line", rel, 1,
                          fix="Add e.g. 'extends Node2D' matching the node it attaches to."))
+    # gdlint-style checks (Scony/godot-gdscript-toolkit ideas, MIT)
+    for rel in p.scripts():
+        raw=p.text.get(rel,""); lines=raw.splitlines(); code=_strip_code(raw)
+        for m in re.finditer(r'^\s*func\s+([A-Za-z_]\w*)\s*\(',raw,re.M):
+            if re.search(r'[A-Z]',m.group(1)):
+                out.append(F("low",f"Function name '{m.group(1)}' is not snake_case (GDScript style)",rel,raw[:m.start()].count("\n")+1,
+                             evidence=m.group(0).strip(),fix="Rename to snake_case, e.g. my_function().")); break
+        for m in re.finditer(r'^\s*(?:@export\s+)?var\s+([A-Za-z_]\w*)',raw,re.M):
+            name=m.group(1)
+            if not name.startswith("_") and len(re.findall(r'\b'+re.escape(name)+r'\b',code))<=1:
+                out.append(F("low",f"Variable '{name}' is declared but never used",rel,raw[:m.start()].count("\n")+1,
+                             evidence=m.group(0).strip(),fix="Use it or remove it (prefix with _ if intentional).")); break
+        for m in re.finditer(r'^signal\s+(\w+)',raw,re.M):
+            if len(re.findall(r'\b'+m.group(1)+r'\b',code))<=1:
+                out.append(F("low",f"Signal '{m.group(1)}' is defined but never emitted/connected in this script",rel,raw[:m.start()].count("\n")+1,
+                             evidence=m.group(0),fix="Emit/connect it, or remove the unused signal.")); break
+        long_lines=[i+1 for i,l in enumerate(lines) if len(l)>120]
+        if long_lines:
+            out.append(F("low",f"{len(long_lines)} line(s) over 120 characters (hard to read/review)",rel,long_lines[0],
+                         evidence=lines[long_lines[0]-1][:120],fix="Break long lines (gdlint max-line-length style)."))
+        for m in re.finditer(r'FileAccess\.open\(\s*"(res://[^"]+)"\s*,\s*FileAccess\.WRITE',raw):
+            out.append(F("high","Saving to res:// will fail after export (read-only)",rel,raw[:m.start()].count("\n")+1,
+                         evidence=m.group(0)[:120],fix="Save to user:// instead, e.g. user://save.dat."))
+
     # engine-reported script errors from headless run
     seen_err = set()
     for ln in p.godot_log.splitlines():

@@ -1,7 +1,7 @@
 """Agent 9 — Audio. Role idea: sound-designer agent role."""
 from .common import finding, AUDIO_EXTS
 
-ID, NAME, ROLE = "audio", "Audio Agent", "Missing streams, silent volume, no music/SFX"
+ID, NAME, ROLE = "audio", "Audio Agent", "Streams, buses, volume, music loop, silent players"
 F = lambda *a, **k: finding(ID, *a, **k)
 
 
@@ -24,6 +24,33 @@ def run(p):
                                      rel, n["line"], fix="Use volume_db between -12 and 0."))
                 except ValueError:
                     pass
+    buses={"Master"}
+    for rel in p.by_ext(".tres"):
+        if "bus" in rel.lower():
+            buses|=set(re.findall(r'bus/\d+/name\s*=\s*"([^"]+)"',p.text.get(rel,"")))
+    buses|=set(re.findall(r'audio/buses/[^=]*=\s*"([^"]+)"',p.text.get("project.godot","")))
+    for rel in p.scenes():
+        for n in p.scene_nodes(rel):
+            if n["type"].startswith("AudioStreamPlayer"):
+                bus=n["props"].get("bus","").strip(' "')
+                if bus and bus not in buses and len(buses)>1:
+                    out.append(F("medium",f"'{n['name']}' uses audio bus '{bus}' which is not in the bus layout",rel,n["line"],
+                                 evidence=f"Buses found: {', '.join(sorted(buses))}",fix="Create the bus in the Audio panel or use Master."))
+                pitch=n["props"].get("pitch_scale","")
+                try:
+                    if pitch and (float(pitch)<=0.1 or float(pitch)>=4):
+                        out.append(F("low",f"'{n['name']}' pitch_scale={pitch} sounds broken",rel,n["line"],
+                                     fix="Keep pitch_scale near 1.0 (0.8-1.2 for variation)."))
+                except ValueError: pass
+                if n["props"].get("autoplay","").lower()=="true" and "music" in n["name"].lower():
+                    stream=n["props"].get("stream","")
+                    ref=re.search(r'res://([^"\s]+)',stream)
+                    if ref:
+                        imp=p.text.get(ref.group(1)+".import","")
+                        if imp and "loop=false" in imp.replace(" ",""):
+                            out.append(F("low",f"Music '{n['name']}' autoplays but its stream loop is off — music stops after one play",rel,n["line"],
+                                         fix="Import dock: enable Loop for music streams."))
+
     audio_files = p.by_ext(*AUDIO_EXTS)
     for rel in audio_files:
         if p.size(rel) > 8 * 1024 * 1024:

@@ -2,7 +2,7 @@
 import os, re
 from .common import finding, image_info, IMAGE_EXTS
 
-ID, NAME, ROLE = "graphics", "Graphics & Materials Agent", "Missing textures, huge images, invisible sprites, blank/duplicate uploads"
+ID, NAME, ROLE = "graphics", "Graphics & Materials Agent", "Textures (size/NPOT/duplicate), invisible sprites/meshes"
 F = lambda *a, **k: finding(ID, *a, **k)
 
 
@@ -59,6 +59,31 @@ def run(p):
                 if not p.res_exists(ref):
                     out.append(F("high", f"Material uses missing shader {ref}", rel, line,
                                  fix="Restore the shader file or remove the material."))
+    tex_md5={}
+    for rel in p.by_ext(*IMAGE_EXTS):
+        if rel.endswith(".svg"): continue
+        info=image_info(os.path.join(p.root,rel))
+        w,h=info["width"],info["height"]
+        if w>=512 and h>=512 and (w&(w-1) or h&(h-1)):
+            out.append(F("low",f"Texture '{rel}' is {w}x{h} (not power-of-two) — mipmaps/compression suffer on mobile",rel,
+                         evidence=f"{w}x{h}",fix="Resize to 512/1024/2048 square-ish sizes for 3D textures."))
+        if info["md5"] in tex_md5 and info["bytes"]>20000:
+            out.append(F("low",f"Texture '{rel}' duplicates '{tex_md5[info['md5']]}' (same file content)",rel,
+                         fix="Keep one copy and reference it everywhere."))
+        tex_md5.setdefault(info["md5"],rel)
+        imp=p.text.get(rel+".import","")
+        if imp and "compress/mode=0" in imp.replace(" ","") and info["bytes"]>1024*1024:
+            out.append(F("low",f"Large texture '{rel}' uses no VRAM compression in Import",rel+".import",
+                         evidence="compress/mode=0",fix="Import dock: Compress > VRAM Compressed for 3D textures."))
+    for rel in p.scenes():
+        for n in p.scene_nodes(rel):
+            if n["type"]=="MeshInstance3D" and "mesh" not in n["props"]:
+                out.append(F("high",f"MeshInstance3D '{n['name']}' has no mesh — invisible in game",rel,n["line"],
+                             fix="Assign a mesh resource in the inspector."))
+            if n["type"]=="WorldEnvironment" and "environment" not in n["props"]:
+                out.append(F("low",f"WorldEnvironment '{n['name']}' has no Environment resource (default sky/light)",rel,n["line"],
+                             fix="Assign an Environment for sky, fog and tonemapping."))
+
     if not out:
         out.append(F("info", "Textures/materials look present and mobile-sized"))
     return out

@@ -2,7 +2,7 @@
 import os, re
 from .common import finding
 
-ID, NAME, ROLE = "structure", "Project Structure Agent", "Project layout, main scene, missing files, Godot 3 leftovers"
+ID, NAME, ROLE = "structure", "Project Structure Agent", "Project layout, missing files, duplicate UIDs, orphan assets"
 F = lambda *a, **k: finding(ID, *a, **k)
 
 
@@ -82,6 +82,31 @@ def run(p):
         out.append(F("medium", "Project is very large for a mobile game",
                      evidence=f"{p.total_size()//1024//1024} MB total",
                      fix="Compress textures/audio, remove unused assets."))
+    # duplicate resource UIDs (godot-project-doctor style check)
+    uids={}
+    for rel,txt in p.text.items():
+        for m in re.finditer(r'uid="(uid://[a-z0-9]+)"',txt):
+            uids.setdefault(m.group(1),[]).append((rel,txt[:m.start()].count("\n")+1))
+    for uid,locs in uids.items():
+        files=sorted({r for r,_ in locs})
+        if len(files)>1:
+            out.append(F("high",f"Duplicate resource UID {uid} in {len(files)} files",locs[0][0],locs[0][1],
+                         evidence=", ".join(files[:4]),fix="Delete one copy or let Godot regenerate its UID (re-save the resource)."))
+    # case-mismatched res:// paths break on Android/Linux exports
+    lower={f.lower():f for f in p.files}
+    for rel,line,ref in p.all_res_refs():
+        target=ref.replace("res://","")
+        if target and not p.res_exists(ref) and target.lower() in lower:
+            out.append(F("high",f"Path case mismatch: {ref} (real file: {lower[target.lower()]})",rel,line,
+                         evidence="Works on Windows, breaks on Android export",fix="Fix the path spelling to match the file exactly."))
+    # orphan assets: files nothing references (dead weight in export)
+    referenced={ref.replace("res://","") for _,_,ref in p.all_res_refs()}
+    orphans=[f for f in p.files if f.rsplit(".",1)[-1].lower() in ("png","jpg","jpeg","webp","ogg","wav","mp3","tres","glb","obj")
+             and f not in referenced and not f.startswith("addons/")]
+    if len(orphans)>=5:
+        out.append(F("low",f"{len(orphans)} asset file(s) not referenced by any scene/script (dead weight in export)",
+                     evidence=", ".join(orphans[:5]),fix="Remove unused assets or reference them; they still ship in the APK."))
+
     if not out:
         out.append(F("info", "Project structure looks clean",
                      evidence=f"{len(p.files)} files, main scene {p.main_scene or '-'}"))

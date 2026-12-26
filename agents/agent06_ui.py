@@ -2,7 +2,7 @@
 import re
 from .common import finding, image_info
 
-ID, NAME, ROLE = "ui", "UI & Canvas Agent", "Dead buttons, tiny text/buttons, anchors, screenshot size"
+ID, NAME, ROLE = "ui", "UI & Canvas Agent", "Dead/untappable buttons, touch targets, anchors, overflow"
 F = lambda *a, **k: finding(ID, *a, **k)
 BUTTONS = ("Button", "TextureButton", "CheckBox", "OptionButton")
 
@@ -51,6 +51,26 @@ def run(p):
                     out.append(F("medium", f"Button '{n['name']}' is smaller than 44px touch target ({m.group(1)}x{m.group(2)})",
                                  rel, n["line"], fix="Make touch targets at least 48x48px."))
                     break
+    vw=p.setting("display","window/size/viewport_width"); vh=p.setting("display","window/size/viewport_height")
+    for rel in p.scenes():
+        names={n["name"] for n in p.scene_nodes(rel)}
+        for n in p.scene_nodes(rel):
+            if n["type"] in BUTTONS and n["props"].get("mouse_filter","").strip()=="2":
+                out.append(F("high",f"Button '{n['name']}' mouse_filter=Ignore — it can never be tapped",rel,n["line"],
+                             fix="Set Mouse Filter to Stop on the button."))
+            for key in ("focus_neighbor_left","focus_neighbor_right","focus_neighbor_top","focus_neighbor_bottom"):
+                v=n["props"].get(key,"").strip(' "')
+                if v and v not in (".","") and v.split("/")[-1] not in names:
+                    out.append(F("medium",f"'{n['name']}' {key} points at missing node '{v}'",rel,n["line"],
+                                 fix="Fix or clear the focus neighbour path."))
+            if vw.isdigit() and n["parent"] in (None,"."):
+                off=n["props"].get("offset_right","")
+                try:
+                    if off and float(off)>int(vw)*1.5:
+                        out.append(F("medium",f"'{n['name']}' extends far beyond the {vw}px viewport (offset_right={off})",rel,n["line"],
+                                     fix="Use anchors/containers so UI fits phone screens."))
+                except ValueError: pass
+
     stretch = p.setting_str("display", "window/stretch/mode")
     if p.scenes() and not stretch:
         out.append(F("medium", "No window stretch mode — UI may not fit different phone screens",

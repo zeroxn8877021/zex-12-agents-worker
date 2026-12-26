@@ -2,7 +2,7 @@
 import re
 from .common import finding
 
-ID, NAME, ROLE = "scene", "Scene Integrity Agent", "Broken scene references, missing camera/script, duplicate nodes"
+ID, NAME, ROLE = "scene", "Scene Integrity Agent", "Broken references, NodePaths, signal endpoints, camera"
 F = lambda *a, **k: finding(ID, *a, **k)
 
 KNOWN = set("""Node Node2D Node3D CanvasLayer Control Sprite2D AnimatedSprite2D CharacterBody2D
@@ -58,6 +58,37 @@ def run(p):
                 out.append(F("high", f"Signal '{c['signal']}' connects to missing method '{c['method']}'",
                              rel, c["line"], evidence=f"from {c['from']} to {c['to']}",
                              fix=f"Create func {c['method']}() in the target script."))
+    # broken NodePaths in code: $Name / %Unique not present in any scene
+    node_names={n["name"] for n in p.all_nodes()}
+    unique_names=set()
+    for rel in p.scenes():
+        for n in p.scene_nodes(rel):
+            if n["props"].get("unique_name_in_owner","").lower()=="true": unique_names.add(n["name"])
+    if node_names:
+        reported=set()
+        for rel in p.scripts():
+            raw=re.sub(r'"(?:\\.|[^"\\])*"','""',p.text.get(rel,""))
+            for m in re.finditer(r'\$([A-Za-z_]\w*)',raw):
+                if m.group(1) not in node_names and m.group(1) not in reported:
+                    reported.add(m.group(1))
+                    out.append(F("medium",f"NodePath ${m.group(1)} not found in any scene (may be created in code)",rel,raw[:m.start()].count("\n")+1,
+                                 evidence=m.group(0),fix="Check the node name spelling, or create the node in the scene."))
+            for m in re.finditer(r'%([A-Z]\w*)',raw):
+                if m.group(1) not in unique_names and m.group(1) not in reported:
+                    reported.add(m.group(1))
+                    out.append(F("medium",f"Unique node %{m.group(1)} has no unique_name_in_owner node in any scene",rel,raw[:m.start()].count("\n")+1,
+                                 evidence=m.group(0),fix="Mark the node 'Access as Unique Name' in the editor or fix the name."))
+    # signal connection endpoints must exist in the scene
+    for rel in p.scenes():
+        nodes=p.scene_nodes(rel)
+        paths={"."}|{n["name"] if n["parent"] in (None,".") else f"{n['parent']}/{n['name']}" for n in nodes}
+        names={n["name"] for n in nodes}
+        for c in p.connections(rel):
+            for end in (c["from"],c["to"]):
+                if end and end not in paths and end.split("/")[-1] not in names:
+                    out.append(F("high",f"Signal connection points at missing node '{end}'",rel,c["line"],
+                                 evidence=f"{c['signal']} from {c['from']} to {c['to']}",fix="Reconnect the signal to an existing node."))
+
     # main scene camera check
     main = p.main_scene.replace("res://", "") if p.main_scene else ""
     if main and p.exists(main):

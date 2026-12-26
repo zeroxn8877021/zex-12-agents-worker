@@ -2,7 +2,7 @@
 import re
 from .common import finding
 
-ID, NAME, ROLE = "performance", "Performance Agent", "Per-frame waste, node counts, particle/light load, mobile FPS risks"
+ID, NAME, ROLE = "performance", "Performance Agent", "Per-frame waste, node/mesh/body counts, texture memory"
 F = lambda *a, **k: finding(ID, *a, **k)
 
 
@@ -48,6 +48,30 @@ def run(p):
             if "Particles" in n["type"] and amt.isdigit() and int(amt) > 2000:
                 out.append(F("medium", f"Particles '{n['name']}' amount={amt} may drop FPS on phones",
                              rel, n["line"], fix="Keep mobile particles under ~1000 per emitter."))
+    all_nodes=p.all_nodes()
+    if len(all_nodes)>1500:
+        out.append(F("medium",f"Project has {len(all_nodes)} scene nodes total — heavy for low-end phones",
+                     evidence=f"{len(p.scenes())} scenes",fix="Instance repeated scenes, use TileMap/MultiMesh."))
+    meshes=[n for n in all_nodes if n["type"]=="MeshInstance3D"]
+    if len(meshes)>300:
+        out.append(F("medium",f"{len(meshes)} MeshInstance3D nodes — many draw calls on mobile",
+                     fix="Merge static meshes or use MultiMeshInstance3D for repeats."))
+    bodies=[n for n in all_nodes if "Body" in n["type"]]
+    if len(bodies)>120:
+        out.append(F("medium",f"{len(bodies)} physics bodies — physics step may drop FPS on phones",
+                     fix="Freeze/sleep distant bodies, simplify colliders."))
+    tex_total=sum(p.size(f) for f in p.by_ext(".png",".jpg",".jpeg",".webp"))
+    if tex_total>80*1024*1024:
+        out.append(F("medium",f"Textures total {tex_total//1024//1024} MB — long load times and big APK",
+                     fix="Compress/resize textures, remove unused ones."))
+    for rel in p.scripts():
+        for name,start,body in _func_bodies(p,rel):
+            if name in ("_process","_physics_process"):
+                text="\n".join(body)
+                if re.search(r'\+=\s*str\(|"[^"]*"\s*\+',text):
+                    out.append(F("low",f"String building every frame in {name}() (GC churn on mobile)",rel,start,
+                                 fix="Update labels only when the value changes."))
+
     renderer = p.setting_str("rendering", "renderer/rendering_method.mobile") or \
         p.setting_str("rendering", "renderer/rendering_method")
     if renderer == "forward_plus":

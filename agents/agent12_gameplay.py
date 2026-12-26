@@ -2,7 +2,7 @@
 import re
 from .common import finding
 
-ID, NAME, ROLE = "gameplay", "Gameplay & Playtest Agent", "Headless run errors, score/health/win-lose loop, softlock signals"
+ID, NAME, ROLE = "gameplay", "Gameplay & Playtest Agent", "Headless run, pause-menu trap, scene-change targets, game loop"
 F = lambda *a, **k: finding(ID, *a, **k)
 
 
@@ -57,6 +57,24 @@ def run(p):
     if p.scripts() and not re.search(r'func\s+_ready', code):
         out.append(F("low", "No _ready() in any script — setup code may be missing",
                      fix="Use _ready() for initial setup."))
+    # pause menu frozen by its own pause (unslop-godot style check)
+    if re.search(r'get_tree\(\)\.paused\s*=\s*true',code):
+        for rel in p.scenes():
+            for n in p.scene_nodes(rel):
+                if "pause" in n["name"].lower() and n["props"].get("process_mode","").strip() in ("","0"):
+                    out.append(F("high",f"Pause node '{n['name']}' process_mode is Inherit — pause will freeze the menu itself",rel,n["line"],
+                                 evidence="Code sets get_tree().paused = true",fix="Set the pause menu Process Mode to When Paused."))
+    # scene changes to missing files
+    for rel in p.scripts():
+        raw=p.text.get(rel,"")
+        for m in re.finditer(r'change_scene_to_file\(\s*"(res://[^"]+)"',raw):
+            if not p.res_exists(m.group(1)):
+                out.append(F("high",f"change_scene_to_file target missing: {m.group(1)}",rel,raw[:m.start()].count("\n")+1,
+                             evidence=m.group(0)[:120],fix="Fix the scene path or create the scene."))
+        if re.search(r'func\s+_ready[^:]*:[^\n]*\n(?:\s+[^\n]*\n){0,3}\s+get_tree\(\)\.quit\(\)',raw):
+            out.append(F("medium","get_tree().quit() runs right in _ready() — game closes on start",rel,
+                         fix="Move quit() behind a button/condition."))
+
     # softlock signal: buttons exist but no scene change anywhere
     if "button" in scene_text and not re.search(r'change_scene|reload_current_scene', code):
         out.append(F("medium", "Buttons exist but code never changes scene — menu may be a dead end",
